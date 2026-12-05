@@ -107,6 +107,13 @@ kick the headset off), and sets the **TV volume** to
 mode control** while on Bluetooth, so no mode handling is needed there. Headphones
 are only ever selected mid‑Activity, never at startup.
 
+Because of that, the engine's headphone step rarely runs. The connect itself is
+handled by the HA automation **`automation.tv_volume_resets_when_headphones_connect`**
+(added 2026‑12‑05): on `binary_sensor.tv_bluetooth_headphones` → `on` it waits 3 s
+(past the TV restoring its own remembered Bluetooth volume) and sets the TV volume
+to `input_number.av_bluetooth_headphone_volume`. Without it the TV simply restores
+whatever level the headphones were last left at.
+
 ## Soundbar drift‑watch
 
 The soundbar preset's own 6 s settle‑recheck can miss a **later** drift: on a cold
