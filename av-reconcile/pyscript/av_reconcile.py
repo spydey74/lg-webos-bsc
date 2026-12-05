@@ -259,6 +259,42 @@ def _set_tv_volume(vol_0_100):
     return level
 
 
+def _tv_volume_pct():
+    """Current TV volume on the 0-100 scale, or None if unreadable."""
+    try:
+        lvl = (state.getattr(TV) or {}).get("volume_level")
+        return None if lvl is None else float(lvl) * 100.0
+    except (ValueError, TypeError, NameError):
+        return None
+
+
+# Post-apply volume guard (2026-11-19). On a cold boot the eARC handshake can finish a
+# few seconds AFTER our one-shot volume write (observed: 5 at +0 s, TV/soundbar pushed
+# its remembered 12 back at +5 s), silently undoing the default. For this window we
+# watch the TV volume; if it snaps back to EXACTLY the value it had before our write
+# (the remembered-volume signature) we re-apply once. Any other value is the user, and
+# is left alone.
+VOLUME_GUARD_SECONDS = 12
+
+
+def _volume_guard(activity, vol, vol_before):
+    if vol_before is None or abs(vol_before - vol) < 1.0:
+        return
+    for _ in range(VOLUME_GUARD_SECONDS):
+        task.sleep(1.0)
+        cur = _tv_volume_pct()
+        if cur is None or abs(cur - vol) < 0.5:
+            continue
+        if abs(cur - vol_before) < 0.5:
+            try:
+                _set_tv_volume(vol)
+                log.info("av_reconcile[%s]: volume reverted to remembered %.0f -> "
+                         "re-applied %.0f (one-shot)", activity, cur, vol)
+            except Exception as err:
+                log.warning("av_reconcile[%s]: volume re-apply failed: %s", activity, err)
+        return  # re-applied, or the user changed it: stop either way
+
+
 def _tv_is_up():
     try:
         return state.get(TV) not in TV_DOWN_STATES
@@ -836,6 +872,7 @@ def av_tv_reconcile(activity=None, reset=False):
     #    application, so suppress the engine's late re-apply. (A cold-boot activity
     #    switch is reset=False, so it keeps the belt-and-suspenders write.)
     vol_applied = reset
+    vol_before = None  # TV volume just before our write; used by _volume_guard
 
     # 8) Assert + hold the desired sound output for the settle window.
     try:
@@ -857,6 +894,7 @@ def av_tv_reconcile(activity=None, reset=False):
         if cur == DESIRED_SOUND_OUTPUT:
             if vol is not None and not vol_applied:
                 try:
+                    vol_before = _tv_volume_pct()
                     level = _set_tv_volume(vol)
                     vol_applied = True
                     log.info("av_reconcile[%s]: TV volume set to %.0f (%.2f) on external_arc, "
@@ -869,6 +907,8 @@ def av_tv_reconcile(activity=None, reset=False):
             if stable >= stable_needed:
                 log.info("av_reconcile[%s]: settled on %s after %d correction(s)",
                          activity, DESIRED_SOUND_OUTPUT, corrections)
+                if vol is not None and not reset:
+                    _volume_guard(activity, vol, vol_before)
                 return
         else:
             stable = 0
